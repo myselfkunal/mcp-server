@@ -128,6 +128,16 @@ TOOL_PHASES: dict[str, list[str]] = {
     "spark_discovery": ["list_spark_sessions", "get_spark_session"],
     "spark_sessions": ["create_spark_session", "delete_spark_session"],
     "spark_monitoring": ["get_spark_session_logs"],
+    # Hub (Model Registry)
+    "hub_discovery": [
+        "list_registered_models",
+        "get_registered_model",
+        "list_model_versions",
+        "get_model_version",
+        "compare_model_versions",
+    ],
+    "hub_registration": ["register_model"],
+    "hub_lifecycle": ["update_model_metadata"],
     # Pipelines client (kubeflow.pipelines.PipelinesClient). Prefixed so the phases
     # never merge into the trainer's instruction sections.
     "pipelines_discovery": ["list_pipelines", "get_pipeline", "list_experiments", "get_experiment"],
@@ -208,6 +218,23 @@ TOOL_NEXT_HINTS: dict[str, str] = {
         "Monitor with get_spark_session(name); attach with pyspark using the returned connect info"
     ),
     "delete_spark_session": "Confirm removal with list_spark_sessions()",
+    "list_registered_models": (
+        "Call list_model_versions(name) or get_registered_model(name) for details"
+    ),
+    "get_registered_model": "Call list_model_versions(name) to see its versions",
+    "list_model_versions": (
+        "Call get_model_version(name, version) or compare_model_versions(name, versions)"
+    ),
+    "get_model_version": (
+        "Use the artifact fields to serve the model, or update_model_metadata() to annotate it"
+    ),
+    "compare_model_versions": (
+        "Call get_model_version(name, version) for the chosen version's artifact"
+    ),
+    "register_model": "Verify with get_model_version(name, version)",
+    "update_model_metadata": (
+        "Verify with get_registered_model(name) or get_model_version(name, version)"
+    ),
     # Pipelines client
     "list_pipelines": "Call get_pipeline(name) for its versions, or list_pipeline_runs()",
     "get_pipeline": "Preview a run with create_pipeline_run(pipeline=name)",
@@ -265,9 +292,21 @@ SDK_COMPATIBILITY: dict[str, object] = {
             "covered_methods": [],
         },
         "hub": {
-            "status": "stub",
-            "sdk_client": "model_registry.ModelRegistry",
-            "covered_methods": [],
+            "status": "implemented",
+            "sdk_client": "kubeflow.hub.ModelRegistryClient",
+            "covered_methods": [
+                "list_models",
+                "get_model",
+                "list_model_versions",
+                "get_model_version",
+                "get_model_artifact",
+                "register_model",
+                "update_model",
+                "update_model_version",
+            ],
+            "uncovered_methods": [
+                "update_model_artifact",  # non-goal
+            ],
         },
         "pipelines": {
             "status": "implemented",

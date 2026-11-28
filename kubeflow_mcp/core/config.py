@@ -152,6 +152,24 @@ class OptimizerConfig(BaseModel):
     max_trials: int = Field(default=10)
 
 
+class HubConfig(BaseModel):
+    """Model Registry (hub) configuration.
+
+    ``url`` and ``author`` are required only when the ``hub`` client is enabled,
+    so a server running ``--clients trainer`` needs no hub configuration at all.
+
+    ``author`` deliberately has no default. A shared fallback would make every
+    deployment write the same ``owner`` string, so the zero-versions clause of
+    the ownership check would match models created by an unrelated server.
+    """
+
+    url: str | None = Field(default=None)
+    port: int | None = Field(default=None)
+    author: str | None = Field(default=None)
+    custom_ca: str | None = Field(default=None)
+    user_token: str | None = Field(default=None)
+
+
 class LoggingConfig(BaseModel):
     """Logging configuration."""
 
@@ -174,6 +192,7 @@ class Config(BaseModel):
     resilience: ResilienceConfig = Field(default_factory=ResilienceConfig)
     trainer: TrainerConfig = Field(default_factory=TrainerConfig)
     optimizer: OptimizerConfig = Field(default_factory=OptimizerConfig)
+    hub: HubConfig = Field(default_factory=HubConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     observability: ObservabilityConfig = Field(default_factory=ObservabilityConfig)
 
@@ -306,6 +325,16 @@ def load_config(config_path: Path | None = None) -> Config:
         max_trials=optimizer_file.get("max_trials", 10),
     )
 
+    hub_file = file_config.get("hub", {})
+    _hub_port = os.getenv("KUBEFLOW_MCP_HUB_PORT", hub_file.get("port"))
+    hub = HubConfig(
+        url=os.getenv("KUBEFLOW_MCP_HUB_URL", hub_file.get("url")),
+        port=int(_hub_port) if _hub_port not in (None, "") else None,
+        author=os.getenv("KUBEFLOW_MCP_HUB_AUTHOR", hub_file.get("author")),
+        custom_ca=os.getenv("KUBEFLOW_MCP_HUB_CUSTOM_CA", hub_file.get("custom_ca")),
+        user_token=os.getenv("KUBEFLOW_MCP_HUB_TOKEN", hub_file.get("user_token")),
+    )
+
     auth_file = file_config.get("auth", {})
     auth = AuthConfig(
         auth_token=os.getenv("KUBEFLOW_MCP_AUTH_TOKEN", auth_file.get("auth_token")),
@@ -366,6 +395,7 @@ def load_config(config_path: Path | None = None) -> Config:
         resilience=resilience,
         trainer=trainer,
         optimizer=optimizer,
+        hub=hub,
         logging=logging_config,
         observability=observability,
     )

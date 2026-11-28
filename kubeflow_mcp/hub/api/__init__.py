@@ -1,4 +1,4 @@
-# Copyright The Kubeflow Authors
+# Copyright The Kubeflow Authors.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,48 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Hub API tools - Ready for contributors.
+"""Model Registry tool implementations, grouped by phase."""
 
-This package will contain MCP tools for Model Registry operations.
+from kubeflow_mcp.hub.api.discovery import (
+    compare_model_versions,
+    get_model_version,
+    get_registered_model,
+    list_model_versions,
+    list_registered_models,
+)
+from kubeflow_mcp.hub.api.lifecycle import update_model_metadata
+from kubeflow_mcp.hub.api.registration import register_model
 
-Suggested file structure:
-    api/
-    ├── __init__.py         # This file - exports all tools
-    ├── registration.py     # register_model, update_model
-    └── discovery.py        # list_models, get_model, list_model_versions, etc.
-
-Example tool implementation:
-
-    def register_model(
-        name: str,
-        version: str,
-        artifact_uri: str,
-        description: str | None = None,
-        labels: dict | None = None,
-    ) -> dict:
-        '''Register a trained model in the Model Registry.
-
-        Args:
-            name: Model name (e.g., "llama-finetuned")
-            version: Version string (e.g., "v1.0.0")
-            artifact_uri: Storage location (e.g., "s3://bucket/model")
-            description: Human-readable description
-            labels: Key-value metadata labels
-
-        Returns:
-            Registration result with model ID
-        '''
-        client = get_hub_client()
-        model_id = client.register_model(
-            name=name,
-            version=version,
-            artifact_uri=artifact_uri,
-            description=description,
-            labels=labels,
-        )
-        return ToolResponse(
-            data={"model_id": model_id, "name": name, "version": version}
-        ).model_dump()
-"""
-
-__all__: list[str] = []
+__all__ = [
+    "list_registered_models",
+    "get_registered_model",
+    "list_model_versions",
+    "get_model_version",
+    "compare_model_versions",
+    "register_model",
+    "update_model_metadata",
+]

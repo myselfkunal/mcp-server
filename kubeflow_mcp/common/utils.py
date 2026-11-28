@@ -501,10 +501,153 @@ def get_spark_client_for_namespace(namespace: str | None = None) -> Any:
         return client
 
 
+# ─── Hub (Model Registry) ──────────────────────────────────────────────────
+
+HUB_OWNERSHIP_MISSING = "missing"
+HUB_OWNERSHIP_MANAGED = "managed"
+HUB_OWNERSHIP_UNMANAGED = "unmanaged"
+
+# Bound on the version scan in the ownership check, so a model with a very
+# large version history cannot turn one guard call into an unbounded walk.
+HUB_VERSION_SCAN_LIMIT = 200
+
+_hub_client: Any | None = None
+_hub_client_lock = threading.Lock()
+
+
+class HubConfigError(RuntimeError):
+    """Raised when the hub client is used without the configuration it needs."""
+
+
+def _build_hub_client() -> Any:
+    """Construct a ModelRegistryClient from the hub configuration."""
+    from kubeflow.hub import ModelRegistryClient
+
+    from kubeflow_mcp.core.config import load_config
+
+    cfg = load_config().hub
+    if not cfg.url:
+        raise HubConfigError(
+            "Model Registry URL is not configured. Set KUBEFLOW_MCP_HUB_URL "
+            "(for example http://localhost:8081) or hub.url in the config file."
+        )
+    if not cfg.author:
+        raise HubConfigError(
+            "Model Registry author is not configured. Set KUBEFLOW_MCP_HUB_AUTHOR "
+            "or hub.author. It identifies this deployment and is recorded as the "
+            "owner of every model registered through MCP."
+        )
+
+    url = cfg.url.rstrip("/")
+    is_secure = url.startswith("https://")
+    port = cfg.port if cfg.port is not None else (443 if is_secure else 80)
+
+    kwargs: dict[str, Any] = {
+        "base_url": url,
+        "port": port,
+        "author": cfg.author,
+        "is_secure": is_secure,
+    }
+    # Passed only when set, so the SDK keeps its in-cluster service-account
+    # token fallback when the server runs inside the cluster.
+    if cfg.user_token:
+        kwargs["user_token"] = cfg.user_token
+    if cfg.custom_ca:
+        kwargs["custom_ca"] = cfg.custom_ca
+
+    return ModelRegistryClient(**kwargs)
+
+
+def get_hub_client() -> Any:
+    """Get or create the ModelRegistryClient singleton.
+
+    Cached on success only. Construction performs a network call, so a failure
+    must not be cached: the next call rebuilds instead of replaying the error.
+    """
+    global _hub_client
+    with _hub_client_lock:
+        if _hub_client is None:
+            _hub_client = _build_hub_client()
+        return _hub_client
+
+
+def reset_hub_client() -> None:
+    """Drop the cached hub client (401 recovery, token rotation, tests)."""
+    global _hub_client
+    with _hub_client_lock:
+        _hub_client = None
+
+
+def get_hub_model_ownership(name: str) -> str | None:
+    """Classify a registered model for the MCP ownership guard.
+
+    Returns one of the ``HUB_OWNERSHIP_*`` constants, or ``None`` when the
+    registry could not be queried at all. ``None`` means "cannot prove
+    ownership either way": callers report an SDK error rather than guessing,
+    because guessing in either direction is wrong.
+
+    A model counts as MCP-owned when any of these hold:
+
+    1. it carries the marker, or
+    2. any of its versions carries the marker, or
+    3. it has no versions **and** its ``owner`` equals the configured author.
+
+    The marker on a *version* is the authoritative one: it is written
+    atomically with the version it marks. The model-level marker is a
+    best-effort fast path, so its absence proves nothing on its own. Clause 3
+    covers a model whose first version failed to be created, which would
+    otherwise lock the creator out of a model they just made.
+    """
+    from kubeflow_mcp.core.config import load_config
+
+    try:
+        client = get_hub_client()
+    except Exception:
+        return None
+
+    try:
+        model = client.get_model(name)
+    except ValueError:
+        # The SDK signals not-found with ValueError. StoreError does not mean
+        # not-found: it also covers duplicate versions and token problems.
+        return HUB_OWNERSHIP_MISSING
+    except Exception:
+        return None
+
+    if model is None:
+        return HUB_OWNERSHIP_MISSING
+
+    props = getattr(model, "custom_properties", None) or {}
+    if props.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
+        return HUB_OWNERSHIP_MANAGED
+
+    saw_version = False
+    try:
+        for index, version in enumerate(client.list_model_versions(name)):
+            if index >= HUB_VERSION_SCAN_LIMIT:
+                break
+            saw_version = True
+            vprops = getattr(version, "custom_properties", None) or {}
+            if vprops.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
+                return HUB_OWNERSHIP_MANAGED
+    except Exception:
+        # Listing methods are generator functions: they raise on the first
+        # next(), not on the call, so the iteration is what must be guarded.
+        return None
+
+    if not saw_version:
+        author = load_config().hub.author
+        if author and getattr(model, "owner", None) == author:
+            return HUB_OWNERSHIP_MANAGED
+
+    return HUB_OWNERSHIP_UNMANAGED
+
+
 def reset_clients() -> None:
     """Reset all cached clients (for testing or kubeconfig rotation)."""
     get_trainer_client.cache_clear()
     get_spark_client.cache_clear()
+    reset_hub_client()
     _get_api_client.cache_clear()
     with _ns_client_lock:
         _ns_client_cache.clear()

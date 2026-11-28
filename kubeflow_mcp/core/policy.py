@@ -90,6 +90,12 @@ PERSONAS: dict[str, dict[str, Any]] = {
             "list_spark_sessions",
             "get_spark_session",
             "get_spark_session_logs",
+            # Hub (read-only registry discovery)
+            "list_registered_models",
+            "get_registered_model",
+            "list_model_versions",
+            "get_model_version",
+            "compare_model_versions",
             # Pipelines
             "list_pipelines",
             "get_pipeline",
@@ -110,6 +116,9 @@ PERSONAS: dict[str, dict[str, Any]] = {
             # Spark (session lifecycle)
             "create_spark_session",
             "delete_spark_session",
+            # Hub (registration and metadata on MCP-owned models)
+            "register_model",
+            "update_model_metadata",
             # Pipelines
             "create_pipeline_run",
             "create_experiment",
