@@ -15,6 +15,7 @@
 """Registration tools for the Model Registry."""
 
 import logging
+from collections.abc import Callable
 from typing import Any
 
 from kubeflow_mcp.common import utils as mcp_utils
@@ -24,6 +25,7 @@ from kubeflow_mcp.common.utils import MCP_MANAGED_LABEL, MCP_MANAGED_VALUE
 from kubeflow_mcp.core.policy import get_effective_persona
 from kubeflow_mcp.hub.api._common import (
     call_with_auth_retry,
+    call_write,
     map_exception,
     validate_name,
     validate_uri,
@@ -48,10 +50,8 @@ def _build_storage_config(
     """
     if not any((storage_key, storage_path, service_account_name)):
         return None
-    try:
-        from model_registry.types import StorageConfig
-    except ImportError:  # pragma: no cover - depends on model-registry version
-        from model_registry import StorageConfig  # type: ignore[attr-defined,no-redef]
+    from kubeflow.hub import StorageConfig
+
     return StorageConfig(
         storage_key=storage_key,
         storage_path=storage_path,
@@ -86,6 +86,92 @@ def _validate_metadata(metadata: dict[str, Any] | None) -> ToolError | None:
                 error_code=ErrorCode.VALIDATION_ERROR,
             )
     return None
+
+
+def _validate_inputs(
+    name: str, version: str, uri: str, metadata: dict[str, Any] | None
+) -> ToolError | None:
+    return (
+        validate_name(name, "name")
+        or validate_name(version, "version")
+        or validate_uri(uri)
+        or _validate_metadata(metadata)
+    )
+
+
+def _check_can_add_version(name: str, version: str) -> ToolError | None:
+    """Ownership and duplicate checks for adding a version to an existing model."""
+    # Adding a version mutates an existing registered model, so the
+    # ownership convention applies to it.
+    if get_effective_persona() != "platform-admin":
+        ownership = mcp_utils.get_hub_model_ownership(name)
+        if ownership is None:
+            return ToolError(
+                error=f"Cannot verify ownership of registered model '{name}'",
+                error_code=ErrorCode.SDK_ERROR,
+                details={"hint": "Retry, or use platform-admin persona to bypass."},
+            )
+        if ownership == mcp_utils.HUB_OWNERSHIP_UNMANAGED:
+            return ToolError(
+                error=f"Registered model '{name}' was not created by MCP",
+                error_code=ErrorCode.VALIDATION_ERROR,
+                details={
+                    "hint": (
+                        "Non-admin personas can only add versions to models created "
+                        "through MCP tools. Use platform-admin persona for others."
+                    )
+                },
+            )
+
+    # The SDK raises on a duplicate version. Reporting it at preview
+    # time is clearer than letting the confirmed call fail.
+    try:
+        duplicate = call_with_auth_retry(lambda c: c.get_model_version(name, version))
+    except Exception:
+        duplicate = None
+    if duplicate is not None:
+        return ToolError(
+            error=f"Version '{version}' already exists on model '{name}'",
+            error_code=ErrorCode.VALIDATION_ERROR,
+            details={"hint": "Choose a different version string."},
+        )
+    return None
+
+
+def _read_succeeds(fn: Callable[[Any], Any]) -> bool | None:
+    """True when the object exists, False when it does not, None when unknown."""
+    try:
+        return call_with_auth_retry(fn) is not None
+    except ValueError:
+        return False
+    except Exception as e:
+        logger.warning("could not check registration state: %s", e)
+        return None
+
+
+def _completed_steps(name: str, version: str, creates_model: bool) -> dict[str, bool | None]:
+    """Report which registry writes landed before ``register_model`` failed.
+
+    The SDK raises without saying how far it got, so this reads the registry
+    back. ``None`` means the step could not be checked.
+    """
+    model_created = _read_succeeds(lambda c: c.get_model(name)) if creates_model else False
+    # Without a model there is nothing below it to look up.
+    if creates_model and not model_created:
+        version_created = artifact_created = model_created
+    else:
+        version_created = _read_succeeds(lambda c: c.get_model_version(name, version))
+        artifact_created = (
+            _read_succeeds(lambda c: c.get_model_artifact(name, version))
+            if version_created
+            else version_created
+        )
+    return {
+        "model_created": model_created,
+        "version_created": version_created,
+        "artifact_created": artifact_created,
+        "marker_written": False,
+    }
 
 
 def register_model(
@@ -128,18 +214,9 @@ def register_model(
         dict: Preview including ``creates_model``, then the registered model
         and version.
     """
-    for value, label in ((name, "name"), (version, "version")):
-        err = validate_name(value, label)
-        if err:
-            return err.model_dump()
-
-    uri_err = validate_uri(uri)
-    if uri_err:
-        return uri_err.model_dump()
-
-    meta_err = _validate_metadata(metadata)
-    if meta_err:
-        return meta_err.model_dump()
+    input_err = _validate_inputs(name, version, uri, metadata)
+    if input_err:
+        return input_err.model_dump()
 
     try:
         existing = None
@@ -151,43 +228,9 @@ def register_model(
         creates_model = existing is None
 
         if existing is not None:
-            # Adding a version mutates an existing registered model, so the
-            # ownership convention applies to it.
-            if get_effective_persona() != "platform-admin":
-                ownership = mcp_utils.get_hub_model_ownership(name)
-                if ownership is None:
-                    return ToolError(
-                        error=f"Cannot verify ownership of registered model '{name}'",
-                        error_code=ErrorCode.SDK_ERROR,
-                        details={"hint": "Retry, or use platform-admin persona to bypass."},
-                    ).model_dump()
-                if ownership == mcp_utils.HUB_OWNERSHIP_UNMANAGED:
-                    return ToolError(
-                        error=f"Registered model '{name}' was not created by MCP",
-                        error_code=ErrorCode.VALIDATION_ERROR,
-                        details={
-                            "hint": (
-                                "Non-admin personas can only add versions to models created "
-                                "through MCP tools. Use platform-admin persona for others."
-                            )
-                        },
-                    ).model_dump()
-
-            # The SDK raises on a duplicate version. Reporting it at preview
-            # time is clearer than letting the confirmed call fail.
-            duplicate = None
-            try:
-                duplicate = call_with_auth_retry(lambda c: c.get_model_version(name, version))
-            except ValueError:
-                duplicate = None
-            except Exception:
-                duplicate = None
-            if duplicate is not None:
-                return ToolError(
-                    error=f"Version '{version}' already exists on model '{name}'",
-                    error_code=ErrorCode.VALIDATION_ERROR,
-                    details={"hint": "Choose a different version string."},
-                ).model_dump()
+            version_err = _check_can_add_version(name, version)
+            if version_err:
+                return version_err.model_dump()
 
         if not confirmed:
             config: dict[str, Any] = {
@@ -221,18 +264,25 @@ def register_model(
             "version": version,
             "metadata": version_metadata,
         }
-        if model_format_name is not None:
-            kwargs["model_format_name"] = model_format_name
-        if model_format_version is not None:
-            kwargs["model_format_version"] = model_format_version
-        if version_description is not None:
-            kwargs["version_description"] = version_description
+        optional = {
+            "model_format_name": model_format_name,
+            "model_format_version": model_format_version,
+            "version_description": version_description,
+            "storage_config": _build_storage_config(
+                storage_key, storage_path, service_account_name
+            ),
+        }
+        kwargs.update({key: value for key, value in optional.items() if value is not None})
 
-        storage_config = _build_storage_config(storage_key, storage_path, service_account_name)
-        if storage_config is not None:
-            kwargs["storage_config"] = storage_config
-
-        registered = call_with_auth_retry(lambda c: c.register_model(**kwargs))
+        try:
+            registered = call_write(lambda c: c.register_model(**kwargs))
+        except Exception as e:
+            tool_error = map_exception(e, f"register_model({name}, {version})")
+            tool_error.details = {
+                **(tool_error.details or {}),
+                "completed_steps": _completed_steps(name, version, creates_model),
+            }
+            return tool_error.model_dump()
 
         # Best-effort fast path only. Its failure does not affect ownership,
         # because the version marker above already settles it.
@@ -245,7 +295,7 @@ def register_model(
                 registered.custom_properties = props
                 client.update_model(registered)
 
-            call_with_auth_retry(mark)
+            call_write(mark)
             marker_on_model = True
         except Exception as e:
             logger.warning("model-level marker for %s not written: %s", name, e)

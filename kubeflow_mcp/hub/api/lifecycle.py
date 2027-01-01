@@ -22,7 +22,12 @@ from kubeflow_mcp.common.constants import ErrorCode
 from kubeflow_mcp.common.types import PreviewResponse, ToolError, ToolResponse
 from kubeflow_mcp.common.utils import MCP_MANAGED_LABEL
 from kubeflow_mcp.core.policy import get_effective_persona
-from kubeflow_mcp.hub.api._common import call_with_auth_retry, map_exception, validate_name
+from kubeflow_mcp.hub.api._common import (
+    call_with_auth_retry,
+    call_write,
+    map_exception,
+    validate_name,
+)
 from kubeflow_mcp.hub.types import serialize_model_version, serialize_registered_model
 
 logger = logging.getLogger(__name__)
@@ -198,8 +203,7 @@ def update_model_metadata(
         ):
             return ToolError(
                 error=(
-                    f"{target_label.capitalize()} changed since the preview "
-                    "and was not updated"
+                    f"{target_label.capitalize()} changed since the preview and was not updated"
                 ),
                 error_code=ErrorCode.VALIDATION_ERROR,
                 details={
@@ -241,11 +245,11 @@ def update_model_metadata(
         target.custom_properties = after_props
 
         if version is not None:
-            call_with_auth_retry(lambda c: c.update_model_version(target))
+            call_write(lambda c: c.update_model_version(target))
             updated = call_with_auth_retry(lambda c: c.get_model_version(name, version))
             payload = serialize_model_version(updated) if updated is not None else after
         else:
-            call_with_auth_retry(lambda c: c.update_model(target))
+            call_write(lambda c: c.update_model(target))
             updated = call_with_auth_retry(lambda c: c.get_model(name))
             payload = serialize_registered_model(updated) if updated is not None else after
 

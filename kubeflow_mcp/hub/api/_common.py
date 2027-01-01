@@ -163,7 +163,9 @@ def map_exception(exc: Exception, context: str) -> ToolError:
 
 
 def call_with_auth_retry(fn: Callable[[Any], Any]) -> Any:
-    """Run ``fn(client)``, retrying once on 401 with a freshly built client.
+    """Run a read ``fn(client)``, retrying once on 401 with a freshly built client.
+
+    For reads only. Use ``call_write`` for anything that changes the registry.
 
     A 401 usually means the cached client is holding a token that has since
     expired. Dropping the client and rebuilding recovers that case. A second
@@ -179,3 +181,21 @@ def call_with_auth_retry(fn: Callable[[Any], Any]) -> Any:
         mcp_utils.reset_hub_client()
         client = mcp_utils.get_hub_client()
         return fn(client)
+
+
+def call_write(fn: Callable[[Any], Any]) -> Any:
+    """Run a write ``fn(client)`` exactly once.
+
+    Mutations are never retried (docs/design/mutation-safety.md).
+    ``register_model`` is three registry writes, so repeating it after a 401 on
+    the last one fails on the version the first attempt created and hides the
+    real cause. The client is still dropped on a 401, so the next call starts
+    with a fresh token.
+    """
+    client = mcp_utils.get_hub_client()
+    try:
+        return fn(client)
+    except Exception as exc:
+        if _is_unauthorized(exc):
+            mcp_utils.reset_hub_client()
+        raise

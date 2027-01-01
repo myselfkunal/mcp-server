@@ -598,12 +598,20 @@ def get_hub_model_ownership(name: str) -> str | None:
     covers a model whose first version failed to be created, which would
     otherwise lock the creator out of a model they just made.
     """
-    from kubeflow_mcp.core.config import load_config
+    from kubeflow_mcp.hub.api._common import call_with_auth_retry
 
+    # Any failure, including one raised while iterating versions, means the
+    # answer is unknown. An expired token is retried first, because this check
+    # is the first registry call update_model_metadata makes.
     try:
-        client = get_hub_client()
+        return call_with_auth_retry(lambda client: _classify_hub_model(client, name))
     except Exception:
         return None
+
+
+def _classify_hub_model(client: Any, name: str) -> str:
+    """Apply the ownership clauses. Registry errors propagate to the caller."""
+    from kubeflow_mcp.core.config import load_config
 
     try:
         model = client.get_model(name)
@@ -611,8 +619,6 @@ def get_hub_model_ownership(name: str) -> str | None:
         # The SDK signals not-found with ValueError. StoreError does not mean
         # not-found: it also covers duplicate versions and token problems.
         return HUB_OWNERSHIP_MISSING
-    except Exception:
-        return None
 
     if model is None:
         return HUB_OWNERSHIP_MISSING
@@ -622,18 +628,13 @@ def get_hub_model_ownership(name: str) -> str | None:
         return HUB_OWNERSHIP_MANAGED
 
     saw_version = False
-    try:
-        for index, version in enumerate(client.list_model_versions(name)):
-            if index >= HUB_VERSION_SCAN_LIMIT:
-                break
-            saw_version = True
-            vprops = getattr(version, "custom_properties", None) or {}
-            if vprops.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
-                return HUB_OWNERSHIP_MANAGED
-    except Exception:
-        # Listing methods are generator functions: they raise on the first
-        # next(), not on the call, so the iteration is what must be guarded.
-        return None
+    for index, version in enumerate(client.list_model_versions(name)):
+        if index >= HUB_VERSION_SCAN_LIMIT:
+            break
+        saw_version = True
+        vprops = getattr(version, "custom_properties", None) or {}
+        if vprops.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
+            return HUB_OWNERSHIP_MANAGED
 
     if not saw_version:
         author = load_config().hub.author
