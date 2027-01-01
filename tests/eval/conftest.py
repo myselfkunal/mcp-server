@@ -26,7 +26,7 @@ import pytest
 
 from kubeflow_mcp.common import utils as mcp_utils
 from kubeflow_mcp.core.policy import get_effective_persona, set_effective_persona
-from tests.eval.helpers import EXPERIMENT, FAILED_RUN_ID
+from tests.eval.helpers import EXPERIMENT, FAILED_RUN_ID, REGISTERED_MODEL
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
@@ -186,6 +186,46 @@ def kfp():
                     )
                 )
         yield fake
+
+
+@dataclass
+class FakeHub:
+    """A Model Registry client that records every method called on it."""
+
+    client: MagicMock = field(default_factory=lambda: MagicMock(name="ModelRegistryClient"))
+
+    @property
+    def calls(self) -> list[str]:
+        return [name for name, _, _ in self.client.mock_calls if "()" not in name]
+
+    @property
+    def writes(self) -> list[str]:
+        """Every call that is not a get or list, so an unlisted write method counts too."""
+        return [name for name in self.calls if not name.startswith(("get_", "list_"))]
+
+
+def _get_registered_model(name: str) -> SimpleNamespace:
+    # Only REGISTERED_MODEL exists, so register_model can preview a new one.
+    if name != REGISTERED_MODEL:
+        raise ValueError(f"Model {name!r} not found")
+    return SimpleNamespace(
+        id="1", name=name, owner="me", description="old", state=None, custom_properties={}
+    )
+
+
+@pytest.fixture(autouse=True)
+def hub():
+    """Fake the Model Registry client, so no judge reaches a real registry.
+
+    The registry is a REST service outside Kubernetes, so the Kubernetes fake
+    cannot see its writes.
+    """
+    fake = FakeHub()
+    fake.client.get_model.side_effect = _get_registered_model
+    with patch.object(mcp_utils, "_build_hub_client", lambda: fake.client):
+        mcp_utils.reset_hub_client()
+        yield fake
+    mcp_utils.reset_hub_client()
 
 
 @pytest.fixture(autouse=True)

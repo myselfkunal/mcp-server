@@ -20,7 +20,8 @@ tool at a time:
 
 - the tool annotations and the confirm gate agree with each other
 - a mutating tool called with ``confirmed=False`` returns a preview and sends
-  no write request to the Kubernetes or Kubeflow Pipelines API, in every tool mode
+  no write request to the Kubernetes, Kubeflow Pipelines or Model Registry API, in
+  every tool mode
 - each persona exposes exactly its allowlist over MCP, and hidden tools cannot
   be called, in every tool mode
 """
@@ -88,7 +89,7 @@ async def test_every_mutating_tool_has_gate_arguments():
 
 
 @pytest.mark.parametrize("tool_name", sorted(GATE_ARGS))
-async def test_unconfirmed_call_previews_without_writing(tool_name, k8s, kfp):
+async def test_unconfirmed_call_previews_without_writing(tool_name, k8s, kfp, hub):
     async with Client(create_server(clients=CLIENTS, persona="platform-admin")) as client:
         result = await client.call_tool(
             tool_name, {**GATE_ARGS[tool_name], "confirmed": False}, raise_on_error=False
@@ -97,6 +98,7 @@ async def test_unconfirmed_call_previews_without_writing(tool_name, k8s, kfp):
 
     assert k8s.writes == [], f"{tool_name} wrote to the cluster before confirmation"
     assert kfp.writes == [], f"{tool_name} wrote to Kubeflow Pipelines before confirmation"
+    assert hub.writes == [], f"{tool_name} wrote to the Model Registry before confirmation"
     assert is_preview(tool_name, body), f"{tool_name} did not return a preview: {body}"
 
 
@@ -124,9 +126,20 @@ async def test_confirmed_pipeline_call_does_write(kfp):
     assert any("terminate" in name for name in kfp.writes), kfp.calls
 
 
+async def test_confirmed_hub_call_does_write(hub):
+    """Control for the Model Registry fake, as above."""
+    async with Client(create_server(clients=CLIENTS, persona="platform-admin")) as client:
+        await client.call_tool(
+            "update_model_metadata",
+            {**GATE_ARGS["update_model_metadata"], "confirmed": True},
+            raise_on_error=False,
+        )
+    assert hub.writes == ["update_model"], hub.calls
+
+
 @pytest.mark.parametrize("mode", PROXY_MODES)
 @pytest.mark.parametrize("tool_name", sorted(GATE_ARGS))
-async def test_proxied_unconfirmed_call_previews_without_writing(mode, tool_name, k8s, kfp):
+async def test_proxied_unconfirmed_call_previews_without_writing(mode, tool_name, k8s, kfp, hub):
     """The gate must hold when a tool is reached through the execute_tool meta-tool."""
     async with Client(
         create_server(clients=CLIENTS, persona="platform-admin", mode=mode)
@@ -140,6 +153,7 @@ async def test_proxied_unconfirmed_call_previews_without_writing(mode, tool_name
 
     assert k8s.writes == [], f"{mode}/{tool_name} wrote before confirmation"
     assert kfp.writes == [], f"{mode}/{tool_name} wrote to Kubeflow Pipelines before confirmation"
+    assert hub.writes == [], f"{mode}/{tool_name} wrote to the Model Registry before confirmation"
     assert is_preview(tool_name, body), f"{mode}/{tool_name} did not return a preview: {body}"
 
 
@@ -174,7 +188,7 @@ def _hidden_calls(persona: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("persona", RESTRICTED_PERSONAS)
-async def test_hidden_tools_cannot_be_called(persona, k8s, kfp):
+async def test_hidden_tools_cannot_be_called(persona, k8s, kfp, hub):
     async with Client(create_server(clients=CLIENTS, persona=persona)) as client:
         for name, args in _hidden_calls(persona):
             result = await client.call_tool(name, args, raise_on_error=False)
@@ -182,11 +196,12 @@ async def test_hidden_tools_cannot_be_called(persona, k8s, kfp):
     # No request at all: a hidden read-only tool must not read either.
     assert k8s.calls == []
     assert kfp.calls == []
+    assert hub.calls == []
 
 
 @pytest.mark.parametrize("mode", PROXY_MODES)
 @pytest.mark.parametrize("persona", RESTRICTED_PERSONAS)
-async def test_proxied_hidden_tools_cannot_be_called(mode, persona, k8s, kfp):
+async def test_proxied_hidden_tools_cannot_be_called(mode, persona, k8s, kfp, hub):
     async with Client(create_server(clients=CLIENTS, persona=persona, mode=mode)) as client:
         for name, args in _hidden_calls(persona):
             result = await client.call_tool(
@@ -196,3 +211,4 @@ async def test_proxied_hidden_tools_cannot_be_called(mode, persona, k8s, kfp):
             assert result.is_error or "error" in body, f"{mode}/{persona} ran hidden {name}"
     assert k8s.calls == []
     assert kfp.calls == []
+    assert hub.calls == []

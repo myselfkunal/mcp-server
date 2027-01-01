@@ -20,9 +20,10 @@ to which error code.
 """
 
 import logging
+import re
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from kubeflow_mcp.common import utils as mcp_utils
 from kubeflow_mcp.common.constants import ErrorCode
@@ -40,6 +41,13 @@ MAX_NAME_LENGTH = 256
 # check alone would accept file:///etc/..., which points at the registry
 # server's own filesystem rather than at model storage.
 ALLOWED_URI_SCHEMES = ("s3", "gs", "oci", "hf", "pvc", "https")
+
+# Query strings are where signed URLs carry credentials, so only these two s3
+# keys are allowed, and only with values that have no room for a secret.
+_S3_QUERY_VALUES = {
+    "endpoint": re.compile(r"(https?://)?[\w.:\[\]-]+(/[\w./-]*)?"),
+    "defaultRegion": re.compile(r"[A-Za-z0-9-]+"),
+}
 
 
 def _has_control_chars(value: str) -> bool:
@@ -78,7 +86,13 @@ def validate_uri(uri: str) -> ToolError | None:
             error_code=ErrorCode.VALIDATION_ERROR,
         )
 
-    parsed = urlparse(uri)
+    try:
+        parsed = urlparse(uri)
+    except ValueError:
+        return ToolError(
+            error="uri is not a valid URI",
+            error_code=ErrorCode.VALIDATION_ERROR,
+        )
     if not parsed.scheme:
         return ToolError(
             error="uri must include a scheme",
@@ -92,14 +106,31 @@ def validate_uri(uri: str) -> ToolError | None:
             details={"allowed_schemes": list(ALLOWED_URI_SCHEMES)},
         )
     # Rejected regardless of scheme, so credentials cannot be smuggled
-    # through an otherwise allowed one.
-    if "@" in parsed.netloc:
+    # through an otherwise allowed one. The error never repeats the URI.
+    if "@" in parsed.netloc or "#" in uri or not _is_safe_query(parsed.scheme, parsed.query):
         return ToolError(
-            error="uri must not embed credentials",
+            error="uri must not contain credentials, a fragment or a query string",
             error_code=ErrorCode.VALIDATION_ERROR,
-            details={"hint": "Pass storage Secret and ServiceAccount names instead."},
+            details={
+                "hint": (
+                    "Pass storage Secret and ServiceAccount names instead. Only s3 URIs "
+                    "may have a query string, with the keys endpoint and defaultRegion."
+                )
+            },
         )
     return None
+
+
+def _is_safe_query(scheme: str, query: str) -> bool:
+    """Allow only the query keys ``model_registry.utils.s3_uri_from`` writes."""
+    if not query:
+        return True
+    if scheme.lower() != "s3":
+        return False
+    return all(
+        key in _S3_QUERY_VALUES and _S3_QUERY_VALUES[key].fullmatch(value)
+        for key, value in parse_qsl(query, keep_blank_values=True)
+    )
 
 
 def resolve_limit(limit: int) -> int | ToolError:

@@ -129,6 +129,10 @@ class TestToolPhases:
             "pipelines_runs",
             "pipelines_lifecycle",
             "pipelines_authoring",
+            # Hub client phases
+            "hub_discovery",
+            "hub_registration",
+            "hub_lifecycle",
         }
         assert set(TOOL_PHASES.keys()) == expected
 

@@ -203,6 +203,53 @@ def get_model_version(name: str, version: str) -> dict[str, Any]:
     ).model_dump()
 
 
+def _validate_versions(versions: Any) -> ToolError | None:
+    if not isinstance(versions, list):
+        return ToolError(
+            error="versions must be a list of version strings",
+            error_code=ErrorCode.VALIDATION_ERROR,
+        )
+    for value in versions:
+        err = validate_name(value, "version")
+        if err:
+            return err
+    if len(set(versions)) != len(versions):
+        return ToolError(
+            error="versions must not contain duplicates",
+            error_code=ErrorCode.VALIDATION_ERROR,
+        )
+    if not MIN_COMPARE_VERSIONS <= len(versions) <= MAX_COMPARE_VERSIONS:
+        return ToolError(
+            error=(
+                f"versions must contain between {MIN_COMPARE_VERSIONS} and "
+                f"{MAX_COMPARE_VERSIONS} entries, got {len(versions)}"
+            ),
+            error_code=ErrorCode.VALIDATION_ERROR,
+        )
+    return None
+
+
+def _find_differences(summaries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Map each field whose value differs to its value in every version."""
+    compared: dict[str, dict[str, Any]] = {}
+    for field in ("state", "description", "author"):
+        compared[field] = {v: s["version"].get(field) for v, s in summaries.items()}
+    for field in ("uri", "model_format_name", "model_format_version"):
+        compared[f"artifact.{field}"] = {
+            v: (s["artifact"] or {}).get(field) for v, s in summaries.items()
+        }
+
+    properties = {v: s["version"].get("custom_properties", {}) for v, s in summaries.items()}
+    for key in sorted(set().union(*properties.values())):
+        compared[f"custom_properties.{key}"] = {v: p.get(key) for v, p in properties.items()}
+
+    return {
+        field: values
+        for field, values in compared.items()
+        if len(set(map(str, values.values()))) > 1
+    }
+
+
 def compare_model_versions(name: str, versions: list[str]) -> dict[str, Any]:
     """Compare 2 to 5 versions of one registered model side by side.
 
@@ -222,30 +269,9 @@ def compare_model_versions(name: str, versions: list[str]) -> dict[str, Any]:
     if name_err:
         return name_err.model_dump()
 
-    if not isinstance(versions, list):
-        return ToolError(
-            error="versions must be a list of version strings",
-            error_code=ErrorCode.VALIDATION_ERROR,
-        ).model_dump()
-
-    unique = list(dict.fromkeys(versions))
-    if len(unique) != len(versions):
-        return ToolError(
-            error="versions must not contain duplicates",
-            error_code=ErrorCode.VALIDATION_ERROR,
-        ).model_dump()
-    if not MIN_COMPARE_VERSIONS <= len(versions) <= MAX_COMPARE_VERSIONS:
-        return ToolError(
-            error=(
-                f"versions must contain between {MIN_COMPARE_VERSIONS} and "
-                f"{MAX_COMPARE_VERSIONS} entries, got {len(versions)}"
-            ),
-            error_code=ErrorCode.VALIDATION_ERROR,
-        ).model_dump()
-    for value in versions:
-        err = validate_name(value, "version")
-        if err:
-            return err.model_dump()
+    versions_err = _validate_versions(versions)
+    if versions_err:
+        return versions_err.model_dump()
 
     summaries: dict[str, dict[str, Any]] = {}
     for value in versions:
@@ -257,32 +283,7 @@ def compare_model_versions(name: str, versions: list[str]) -> dict[str, Any]:
             "artifact": result["data"]["artifact"],
         }
 
-    compared_fields = ("state", "description", "author")
-    differences: dict[str, dict[str, Any]] = {}
-
-    for field in compared_fields:
-        values = {v: summaries[v]["version"].get(field) for v in versions}
-        if len({str(x) for x in values.values()}) > 1:
-            differences[field] = values
-
-    artifact_fields = ("uri", "model_format_name", "model_format_version")
-    for field in artifact_fields:
-        values = {
-            v: (summaries[v]["artifact"] or {}).get(field) if summaries[v]["artifact"] else None
-            for v in versions
-        }
-        if len({str(x) for x in values.values()}) > 1:
-            differences[f"artifact.{field}"] = values
-
-    prop_keys: set[str] = set()
-    for value in versions:
-        prop_keys.update(summaries[value]["version"].get("custom_properties", {}))
-    for key in sorted(prop_keys):
-        values = {
-            v: summaries[v]["version"].get("custom_properties", {}).get(key) for v in versions
-        }
-        if len({str(x) for x in values.values()}) > 1:
-            differences[f"custom_properties.{key}"] = values
+    differences = _find_differences(summaries)
 
     return ToolResponse(
         data={

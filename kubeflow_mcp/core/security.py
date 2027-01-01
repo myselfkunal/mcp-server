@@ -537,6 +537,15 @@ def is_sensitive_key(key: str) -> bool:
     )
 
 
+def _strip_uri(uri: str) -> str:
+    """Drop the parts of a URI that can carry credentials.
+
+    Arguments are recorded before the tool validates them, so a signed URL or a
+    ``user:password@host`` must not reach the audit log or a trace span.
+    """
+    return re.sub(r"//[^/]*@", "//", re.split(r"[?#]", uri, maxsplit=1)[0])
+
+
 def mask_sensitive_data(data: dict[str, Any]) -> dict[str, Any]:
     """Mask sensitive fields in data for logging."""
     result: dict[str, Any] = {}
@@ -546,6 +555,8 @@ def mask_sensitive_data(data: dict[str, Any]) -> dict[str, Any]:
             result[k] = v
         elif is_sensitive_key(k):
             result[k] = "***"
+        elif k.lower() == "uri" and isinstance(v, str):
+            result[k] = _strip_uri(v)
         elif isinstance(v, dict):
             result[k] = mask_sensitive_data(v)
         elif isinstance(v, list):

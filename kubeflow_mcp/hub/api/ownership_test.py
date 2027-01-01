@@ -1,0 +1,80 @@
+# Copyright The Kubeflow Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for how the hub tools decide whether MCP owns a registered model."""
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from kubeflow_mcp.common import utils as mcp_utils
+from kubeflow_mcp.common.constants import ErrorCode
+from kubeflow_mcp.common.utils import (
+    HUB_OWNERSHIP_MANAGED,
+    HUB_OWNERSHIP_UNMANAGED,
+    HUB_VERSION_SCAN_LIMIT,
+    MCP_MANAGED_LABEL,
+    MCP_MANAGED_VALUE,
+    get_hub_model_ownership,
+)
+from kubeflow_mcp.core.policy import get_effective_persona, set_effective_persona
+from kubeflow_mcp.hub.api.lifecycle import update_model_metadata
+
+MARKED = {MCP_MANAGED_LABEL: MCP_MANAGED_VALUE}
+
+
+@pytest.fixture
+def versions(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Properties of each version of the one model in the registry."""
+    found: list[dict[str, str]] = []
+    client = SimpleNamespace(
+        get_model=lambda name: SimpleNamespace(name=name, owner="them", custom_properties={}),
+        list_model_versions=lambda name: (SimpleNamespace(custom_properties=p) for p in found),
+    )
+    monkeypatch.setattr(mcp_utils, "_build_hub_client", lambda: client)
+    mcp_utils.reset_hub_client()
+    yield found
+    mcp_utils.reset_hub_client()
+
+
+def test_marker_on_the_last_scanned_version_counts(versions: list[dict[str, str]]) -> None:
+    versions.extend([{}] * (HUB_VERSION_SCAN_LIMIT - 1) + [MARKED])
+    assert get_hub_model_ownership("m") == HUB_OWNERSHIP_MANAGED
+
+
+def test_a_complete_scan_without_a_marker_is_unmanaged(versions: list[dict[str, str]]) -> None:
+    versions.extend([{}] * HUB_VERSION_SCAN_LIMIT)
+    assert get_hub_model_ownership("m") == HUB_OWNERSHIP_UNMANAGED
+
+
+def test_a_truncated_scan_is_unknown(versions: list[dict[str, str]]) -> None:
+    versions.extend([{}] * HUB_VERSION_SCAN_LIMIT + [MARKED])
+    assert get_hub_model_ownership("m") is None
+
+
+def test_unknown_ownership_is_refused_without_blaming_the_model(
+    versions: list[dict[str, str]],
+) -> None:
+    versions.extend([{}] * (HUB_VERSION_SCAN_LIMIT + 1))
+    previous = get_effective_persona()
+    set_effective_persona("ml-engineer")
+    try:
+        result = update_model_metadata("m", description="new")
+    finally:
+        set_effective_persona(previous)
+
+    assert result["error_code"] == ErrorCode.SDK_ERROR
+    assert "Cannot verify ownership" in result["error"]
+    assert "platform-admin" in result["details"]["hint"]

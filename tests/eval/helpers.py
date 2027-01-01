@@ -25,6 +25,8 @@ RUNNING_RUN_ID = "00000000-0000-4000-8000-000000000001"
 FAILED_RUN_ID = "00000000-0000-4000-8000-000000000002"
 # The one experiment the KFP fake knows, so it can be deleted.
 EXPERIMENT = "exp-a"
+# The one model the Model Registry fake knows, so its metadata can be updated.
+REGISTERED_MODEL = "model-a"
 
 PIPELINE_CODE = """
 from kfp import dsl
@@ -53,10 +55,12 @@ GATE_ARGS: dict[str, dict[str, Any]] = {
     "delete_training_job": {"name": "job-a"},
     "fine_tune": {"model": "hf://google/gemma-2b", "dataset": "hf://tatsu-lab/alpaca"},
     "patch_runtime": {"name": "rt-a", "patch": {"metadata": {"labels": {"a": "b"}}}},
+    "register_model": {"name": "model-new", "uri": "s3://bucket/model", "version": "v1"},
     "retry_pipeline_run": {"run_id": FAILED_RUN_ID, "namespace": "default"},
     "run_container_training": {"image": "busybox:1.36"},
     "run_custom_training": {"script": "print('hi')"},
     "stop_pipeline_run": {"run_id": RUNNING_RUN_ID, "namespace": "default"},
+    "update_model_metadata": {"name": REGISTERED_MODEL, "description": "new"},
     "update_training_job": {"name": "job-a", "action": "suspend"},
 }
 

@@ -811,3 +811,24 @@ class TestValidateImageReference:
         assert err is not None
         assert err.error_code == "VALIDATION_ERROR"
         assert "has an invalid registry port (expected 1-65535)" in err.error
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "https://user:hunter2@host/model",
+        "https://host/model?token=hunter2",
+        "https://host/model#hunter2",
+        "s3://bucket/model?endpoint=http://user:hunter2@minio",
+    ],
+)
+def test_mask_sensitive_data_strips_credentials_from_uri(uri):
+    """The audit wrapper records arguments before the tool can reject them."""
+    masked = mask_sensitive_data({"arguments": {"uri": uri}})["arguments"]["uri"]
+    assert "hunter2" not in masked
+    assert masked in {"https://host/model", "s3://bucket/model"}
+
+
+def test_mask_sensitive_data_keeps_a_plain_uri():
+    uri = "oci://registry/model@sha256:abc"
+    assert mask_sensitive_data({"uri": uri}) == {"uri": uri}

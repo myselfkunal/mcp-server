@@ -582,8 +582,8 @@ def get_hub_model_ownership(name: str) -> str | None:
     """Classify a registered model for the MCP ownership guard.
 
     Returns one of the ``HUB_OWNERSHIP_*`` constants, or ``None`` when the
-    registry could not be queried at all. ``None`` means "cannot prove
-    ownership either way": callers report an SDK error rather than guessing,
+    registry could not be queried or has too many versions to scan. ``None``
+    means "cannot prove ownership either way": callers report an SDK error rather than guessing,
     because guessing in either direction is wrong.
 
     A model counts as MCP-owned when any of these hold:
@@ -609,8 +609,11 @@ def get_hub_model_ownership(name: str) -> str | None:
         return None
 
 
-def _classify_hub_model(client: Any, name: str) -> str:
-    """Apply the ownership clauses. Registry errors propagate to the caller."""
+def _classify_hub_model(client: Any, name: str) -> str | None:
+    """Apply the ownership clauses. Registry errors propagate to the caller.
+
+    Returns ``None`` when the version scan stops at its bound without a marker.
+    """
     from kubeflow_mcp.core.config import load_config
 
     try:
@@ -630,7 +633,9 @@ def _classify_hub_model(client: Any, name: str) -> str:
     saw_version = False
     for index, version in enumerate(client.list_model_versions(name)):
         if index >= HUB_VERSION_SCAN_LIMIT:
-            break
+            # A marker may sit on a version past the bound, so this is unknown
+            # rather than unmanaged.
+            return None
         saw_version = True
         vprops = getattr(version, "custom_properties", None) or {}
         if vprops.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
