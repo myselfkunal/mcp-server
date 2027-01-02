@@ -138,40 +138,64 @@ def _check_can_add_version(name: str, version: str) -> ToolError | None:
     return None
 
 
-def _read_succeeds(fn: Callable[[Any], Any]) -> bool | None:
-    """True when the object exists, False when it does not, None when unknown."""
-    try:
-        return call_with_auth_retry(fn) is not None
-    except ValueError:
-        return False
-    except Exception as e:
-        logger.warning("could not check registration state: %s", e)
-        return None
-
-
-def _completed_steps(name: str, version: str, creates_model: bool) -> dict[str, bool | None]:
-    """Report which registry writes landed before ``register_model`` failed.
+def _read_back(name: str, version: str) -> tuple[dict[str, bool | None], str | None]:
+    """Report what the registry holds after ``register_model`` failed.
 
     The SDK raises without saying how far it got, so this reads the registry
-    back. ``None`` means the step could not be checked.
+    back. The ``*_exists`` flags are observed state and do not say who created
+    the object. ``None`` means the flag could not be read, and the second return
+    value is then the reason.
     """
-    model_created = _read_succeeds(lambda c: c.get_model(name)) if creates_model else False
-    # Without a model there is nothing below it to look up.
-    if creates_model and not model_created:
-        version_created = artifact_created = model_created
-    else:
-        version_created = _read_succeeds(lambda c: c.get_model_version(name, version))
-        artifact_created = (
-            _read_succeeds(lambda c: c.get_model_artifact(name, version))
-            if version_created
-            else version_created
-        )
-    return {
-        "model_created": model_created,
-        "version_created": version_created,
-        "artifact_created": artifact_created,
+    state: dict[str, bool | None] = {
+        "model_exists": None,
+        "version_exists": None,
+        "artifact_exists": None,
         "marker_written": False,
     }
+    reads: list[tuple[str, Callable[[Any], Any]]] = [
+        ("model_exists", lambda c: c.get_model(name)),
+        ("version_exists", lambda c: c.get_model_version(name, version)),
+        ("artifact_exists", lambda c: c.get_model_artifact(name, version)),
+    ]
+    exists = True
+    for flag, read in reads:
+        # Once a parent is missing there is nothing below it to look up.
+        if exists:
+            try:
+                exists = call_with_auth_retry(read) is not None
+            except ValueError:
+                exists = False
+            except Exception as e:
+                logger.warning("could not read back registration state: %s", e)
+                return state, f"{type(e).__name__}: {e}"
+        state[flag] = exists
+    return state, None
+
+
+def _recovery_hint(state: dict[str, bool | None], duplicate: bool) -> str | None:
+    """Say what the caller can safely do next after a failed registration."""
+    hints = []
+    if duplicate:
+        hints.append(
+            "The version already existed, so this call created neither the version "
+            "nor its artifact."
+        )
+    if None in state.values():
+        hints.append(
+            "The registry could not be read back, so null flags are unknown. "
+            "Check with get_model_version before retrying."
+        )
+    elif state["artifact_exists"]:
+        hints.append(
+            "The version may come from another caller. Compare the stored uri from "
+            "get_model_version with yours before relying on it."
+        )
+    elif state["version_exists"]:
+        hints.append(
+            "The version has no artifact and cannot be registered again. "
+            "Use a different version string."
+        )
+    return " ".join(hints) or None
 
 
 def register_model(
@@ -278,10 +302,17 @@ def register_model(
             registered = call_write(lambda c: c.register_model(**kwargs))
         except Exception as e:
             tool_error = map_exception(e, f"register_model({name}, {version})")
-            tool_error.details = {
-                **(tool_error.details or {}),
-                "completed_steps": _completed_steps(name, version, creates_model),
-            }
+            state, read_back_error = _read_back(name, version)
+            # The SDK raises this before it writes the version. It has no
+            # narrower exception type, so the message is the only signal.
+            duplicate = f"Version {version} already exists" in str(e)
+            details = {**(tool_error.details or {}), "registry_state": state}
+            if read_back_error:
+                details["read_back_error"] = read_back_error
+            hint = _recovery_hint(state, duplicate)
+            if hint:
+                details["hint"] = hint
+            tool_error.details = details
             return tool_error.model_dump()
 
         # Best-effort fast path only. Its failure does not affect ownership,

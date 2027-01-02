@@ -64,6 +64,20 @@ def test_a_truncated_scan_is_unknown(versions: list[dict[str, str]]) -> None:
     assert get_hub_model_ownership("m") is None
 
 
+def test_a_matching_empty_model_stays_managed_once_a_version_is_marked(
+    versions: list[dict[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The known limit of the owner check: ``owner`` is not authenticated."""
+    monkeypatch.setenv("KUBEFLOW_MCP_HUB_AUTHOR", "them")
+    assert get_hub_model_ownership("m") == HUB_OWNERSHIP_MANAGED
+
+    monkeypatch.setenv("KUBEFLOW_MCP_HUB_AUTHOR", "us")
+    assert get_hub_model_ownership("m") == HUB_OWNERSHIP_UNMANAGED
+
+    versions.append(MARKED)
+    assert get_hub_model_ownership("m") == HUB_OWNERSHIP_MANAGED
+
+
 def test_unknown_ownership_is_refused_without_blaming_the_model(
     versions: list[dict[str, str]],
 ) -> None:
