@@ -42,6 +42,9 @@ The marker on a version is the authoritative one, because it is written
 atomically when the version is created. The marker on the registered model is a
 best-effort fast path; if writing it fails, ownership is unaffected.
 
+Editing a version needs the marker on that version. Owning the model is not
+enough, because another client can add its own versions to it.
+
 `platform-admin` bypasses the check.
 
 ## Versions

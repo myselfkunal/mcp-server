@@ -20,7 +20,7 @@ from typing import Any
 from kubeflow_mcp.common import utils as mcp_utils
 from kubeflow_mcp.common.constants import ErrorCode
 from kubeflow_mcp.common.types import PreviewResponse, ToolError, ToolResponse
-from kubeflow_mcp.common.utils import MCP_MANAGED_LABEL
+from kubeflow_mcp.common.utils import MCP_MANAGED_LABEL, MCP_MANAGED_VALUE
 from kubeflow_mcp.core.policy import get_effective_persona
 from kubeflow_mcp.hub.api._common import (
     call_with_auth_retry,
@@ -71,6 +71,47 @@ def _require_mcp_ownership(name: str) -> ToolError | None:
             },
         )
     return None
+
+
+def _require_marked_version(target: Any, label: str) -> ToolError | None:
+    """Block non-admin personas from editing a version MCP did not register.
+
+    Owning the model is not enough: another registry client can add its own
+    versions to a model that MCP created. ``register_model`` marks every version
+    it writes, so the version's own marker always settles this.
+    """
+    if get_effective_persona() == "platform-admin":
+        return None
+    props = getattr(target, "custom_properties", None) or {}
+    if props.get(MCP_MANAGED_LABEL) == MCP_MANAGED_VALUE:
+        return None
+    return ToolError(
+        error=f"{label} was not registered by MCP",
+        error_code=ErrorCode.VALIDATION_ERROR,
+        details={
+            "hint": (
+                "Non-admin personas can only edit versions registered through MCP "
+                "tools. Use platform-admin persona for externally created versions."
+            )
+        },
+    )
+
+
+def _get_editable_target(name: str, version: str | None, label: str) -> Any:
+    """Read the model or version to edit, or return the ``ToolError`` that blocks it."""
+    try:
+        if version is not None:
+            target = call_with_auth_retry(lambda c: c.get_model_version(name, version))
+        else:
+            target = call_with_auth_retry(lambda c: c.get_model(name))
+    except ValueError:
+        target = None
+
+    if target is None:
+        return ToolError(error=f"{label} not found", error_code=ErrorCode.RESOURCE_NOT_FOUND)
+    if version is not None:
+        return _require_marked_version(target, label) or target
+    return target
 
 
 def _validate_changes(
@@ -173,38 +214,26 @@ def update_model_metadata(
     if change_err:
         return change_err.model_dump()
 
-    owner_err = _require_mcp_ownership(name)
-    if owner_err is not None:
-        return owner_err.model_dump()
+    if version is None:
+        owner_err = _require_mcp_ownership(name)
+        if owner_err is not None:
+            return owner_err.model_dump()
 
     target_label = f"version '{version}' of model '{name}'" if version else f"model '{name}'"
+    # Not str.capitalize(): that would lowercase the model name in the message.
+    sentence_label = target_label[0].upper() + target_label[1:]
 
     try:
-        try:
-            if version is not None:
-                target = call_with_auth_retry(lambda c: c.get_model_version(name, version))
-            else:
-                target = call_with_auth_retry(lambda c: c.get_model(name))
-        except ValueError:
-            return ToolError(
-                error=f"{target_label.capitalize()} not found",
-                error_code=ErrorCode.RESOURCE_NOT_FOUND,
-            ).model_dump()
-
-        if target is None:
-            return ToolError(
-                error=f"{target_label.capitalize()} not found",
-                error_code=ErrorCode.RESOURCE_NOT_FOUND,
-            ).model_dump()
+        target = _get_editable_target(name, version, sentence_label)
+        if isinstance(target, ToolError):
+            return target.model_dump()
 
         current_stamp = getattr(target, "last_update_time_since_epoch", None)
         if expected_last_update_time is not None and str(current_stamp) != str(
             expected_last_update_time
         ):
             return ToolError(
-                error=(
-                    f"{target_label.capitalize()} changed since the preview and was not updated"
-                ),
+                error=f"{sentence_label} changed since the preview and was not updated",
                 error_code=ErrorCode.VALIDATION_ERROR,
                 details={
                     "expected_last_update_time": expected_last_update_time,

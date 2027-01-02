@@ -16,6 +16,7 @@
 
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -92,3 +93,43 @@ def test_unknown_ownership_is_refused_without_blaming_the_model(
     assert result["error_code"] == ErrorCode.SDK_ERROR
     assert "Cannot verify ownership" in result["error"]
     assert "platform-admin" in result["details"]["hint"]
+
+
+@pytest.mark.parametrize(
+    ("persona", "version_props", "allowed"),
+    [
+        ("ml-engineer", MARKED, True),
+        ("ml-engineer", {}, False),
+        ("platform-admin", {}, True),
+    ],
+)
+def test_editing_a_version_needs_the_marker_on_that_version(
+    monkeypatch: pytest.MonkeyPatch,
+    persona: str,
+    version_props: dict[str, str],
+    allowed: bool,
+) -> None:
+    """Another client can add its own version to a model that MCP created."""
+    client = MagicMock()
+    client.get_model.return_value = SimpleNamespace(
+        name="Model-A", owner="us", custom_properties=MARKED
+    )
+    client.get_model_version.return_value = SimpleNamespace(
+        name="V1", description="theirs", custom_properties=version_props
+    )
+    monkeypatch.setattr(mcp_utils, "_build_hub_client", lambda: client)
+    mcp_utils.reset_hub_client()
+    previous = get_effective_persona()
+    set_effective_persona(persona)
+    try:
+        result = update_model_metadata("Model-A", version="V1", description="new")
+    finally:
+        set_effective_persona(previous)
+        mcp_utils.reset_hub_client()
+
+    client.update_model_version.assert_not_called()
+    if allowed:
+        assert result["status"] == "preview"
+    else:
+        assert result["error_code"] == ErrorCode.VALIDATION_ERROR
+        assert result["error"] == "Version 'V1' of model 'Model-A' was not registered by MCP"

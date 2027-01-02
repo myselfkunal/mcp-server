@@ -14,9 +14,13 @@
 
 """Tests for the validation the hub tools share."""
 
+from unittest.mock import MagicMock
+
 import pytest
+from fastmcp import Client
 
 from kubeflow_mcp.common.constants import ErrorCode
+from kubeflow_mcp.core import server
 from kubeflow_mcp.hub.api._common import validate_uri
 
 SECRET = "hunter2"
@@ -79,3 +83,30 @@ def test_s3_uri_from_output_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None
     uri = utils.s3_uri_from("models/m", "bucket", endpoint="http://minio:9000", region="us-east-1")
 
     assert validate_uri(uri) is None
+
+
+@pytest.mark.parametrize("mode", ["full", "progressive", "semantic"])
+async def test_a_rejected_uri_is_recorded_without_its_credential(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str
+) -> None:
+    """The dynamic modes record ``uri`` nested under execute_tool's ``arguments``."""
+    monkeypatch.setenv("KUBEFLOW_MCP_HUB_URL", "http://registry:8080")
+    monkeypatch.setenv("KUBEFLOW_MCP_HUB_AUTHOR", "us")
+    tracer = MagicMock()
+    monkeypatch.setattr(server, "get_tracer", lambda name: tracer)
+    caplog.set_level("DEBUG")
+    tool = "register_model"
+    arguments = {"name": "m", "version": "v1", "uri": f"https://user:{SECRET}@host/m?sig={SECRET}"}
+    if mode != "full":
+        arguments = {"tool_name": tool, "arguments": arguments}
+        tool = "execute_tool"
+
+    mcp = server.create_server(clients=["hub"], persona="platform-admin", mode=mode)
+    async with Client(mcp) as client:
+        result = await client.call_tool(tool, arguments, raise_on_error=False)
+
+    assert result.is_error
+    assert "https://host/m" in str(tracer.mock_calls), "the call was not recorded at all"
+    assert SECRET not in str(tracer.mock_calls)
+    assert SECRET not in caplog.text
+    assert SECRET not in str(result)
