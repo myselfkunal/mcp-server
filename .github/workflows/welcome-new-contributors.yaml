@@ -1,16 +1,12 @@
 name: Welcome new contributors
 
 on:
-  pull_request_target:
-    types:
-      - opened
   issues:
     types:
       - opened
 
 permissions:
   issues: write
-  pull-requests: write
 
 jobs:
   welcome:
@@ -39,23 +35,6 @@ jobs:
 
             Feel free to ask questions in the comments if you need any help or clarification!
             Thanks again for contributing to Kubeflow! 🙏
-
-          PR_MESSAGE: |
-            🎉 **Welcome to the Kubeflow MCP Server!** 🎉
-
-            Thanks for opening your first PR! We're happy to have you as part of our community 🚀
-
-            **Here's what happens next:**
-
-            - If you haven't already, please check out our [Contributing Guide](https://github.com/kubeflow/mcp-server/blob/main/CONTRIBUTING.md) for repo-specific guidelines and the [Kubeflow Contributor Guide](https://www.kubeflow.org/docs/about/contributing/) for general community standards
-            - Our team will review your PR soon! cc @kubeflow/kubeflow-sdk-team
-
-            **Join the community:**
-            - **Slack**: Join [#kubeflow-mcp-server](https://app.slack.com/client/T08PSQ7BQ/C0BSRBPNDHP) on [CNCF Slack](https://www.kubeflow.org/docs/about/community/#kubeflow-slack-channels)
-            - **Meetings**: Check the [Kubeflow WG Agents Meeting Notes](https://bit.ly/kubeflow-wg-agents-meet-notes)
-
-            Feel free to ask questions in the comments if you need any help or clarification!
-            Thanks again for contributing to Kubeflow! 🙏
         with:
           script: |
             const sender = context.payload.sender
@@ -63,12 +42,10 @@ jobs:
               return core.info('Skipping: bot or missing sender')
             }
 
-            const isIssue = context.payload.issue !== undefined
             const number = context.issue.number
-            const type = isIssue ? 'issue' : 'pr'
 
-            // Count the author's earlier issues or PRs in this repo.
-            const query = `repo:${context.repo.owner}/${context.repo.repo} type:${type} author:${sender.login}`
+            // Count the author's earlier issues in this repo.
+            const query = `repo:${context.repo.owner}/${context.repo.repo} type:issue author:${sender.login}`
             const { data } = await github.rest.search.issuesAndPullRequests({
               q: query,
               advanced_search: true,
@@ -76,13 +53,13 @@ jobs:
             })
 
             if (data.items.some((item) => item.number < number)) {
-              return core.info(`Skipping: not ${sender.login}'s first ${type}`)
+              return core.info(`Skipping: not ${sender.login}'s first issue`)
             }
 
-            core.info(`Welcoming ${sender.login} on their first ${type} (#${number})`)
+            core.info(`Welcoming ${sender.login} on their first issue (#${number})`)
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: number,
-              body: isIssue ? process.env.ISSUE_MESSAGE : process.env.PR_MESSAGE,
+              body: process.env.ISSUE_MESSAGE,
             })
